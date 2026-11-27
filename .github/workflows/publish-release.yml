@@ -1,0 +1,70 @@
+name: Publish Windows Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Install NSIS
+        run: sudo apt-get update && sudo apt-get install -y nsis unzip zip
+
+      - name: Download Build Artifacts
+        run: |
+          gh run download 46033210921 -R ${{ github.repository }} -n "PrismLauncher-Windows-MSVC-5595307-Debug" -D std_raw
+          gh run download 46033210921 -R ${{ github.repository }} -n "PrismLauncher-Windows-MSVC-Portable-5595307-Debug" -D port_raw
+
+      - name: Package Setup EXE and Portable ZIP
+        run: |
+          mkdir -p app_dir port_dir
+
+          STD_ZIP=$(find std_raw -name "*.zip" | head -n 1)
+          if [ -n "$STD_ZIP" ]; then unzip -q "$STD_ZIP" -d app_dir; else cp -r std_raw/* app_dir/; fi
+          SUB1=$(find app_dir -mindepth 1 -maxdepth 1 -type d | head -n 1)
+          if [ -n "$SUB1" ] && [ $(find app_dir -mindepth 1 -maxdepth 1 | wc -l) -eq 1 ]; then mv "$SUB1"/* app_dir/ && rmdir "$SUB1"; fi
+
+          PORT_ZIP=$(find port_raw -name "*.zip" | head -n 1)
+          if [ -n "$PORT_ZIP" ]; then unzip -q "$PORT_ZIP" -d port_dir; else cp -r port_raw/* port_dir/; fi
+          SUB2=$(find port_dir -mindepth 1 -maxdepth 1 -type d | head -n 1)
+          if [ -n "$SUB2" ] && [ $(find port_dir -mindepth 1 -maxdepth 1 | wc -l) -eq 1 ]; then mv "$SUB2"/* port_dir/ && rmdir "$SUB2"; fi
+
+          (cd port_dir && zip -qr ../VijanLauncher-Windows-Portable.zip .)
+
+          EXE_NAME=$(basename "$(find app_dir -maxdepth 1 -iname "*.exe" | head -n 1)")
+          cat << EOF > installer.nsi
+          Outfile "VijanLauncher-Windows-Setup.exe"
+          InstallDir "\$PROGRAMFILES64\\Vijan Launcher"
+          RequestExecutionLevel admin
+          Name "Vijan Launcher"
+          Page directory
+          Page instfiles
+          Section "Install"
+            SetOutPath "\$INSTDIR"
+            File /r "app_dir\\*.*"
+            WriteUninstaller "\$INSTDIR\\Uninstall.exe"
+            CreateDirectory "\$SMPROGRAMS\\Vijan Launcher"
+            CreateShortcut "\$SMPROGRAMS\\Vijan Launcher\\Vijan Launcher.lnk" "\$INSTDIR\\$EXE_NAME"
+            CreateShortcut "\$DESKTOP\\Vijan Launcher.lnk" "\$INSTDIR\\$EXE_NAME"
+            WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VijanLauncher" "DisplayName" "Vijan Launcher"
+            WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VijanLauncher" "UninstallString" "\$INSTDIR\\Uninstall.exe"
+          SectionEnd
+          Section "Uninstall"
+            Delete "\$DESKTOP\\Vijan Launcher.lnk"
+            RMDir /r "\$SMPROGRAMS\\Vijan Launcher"
+            RMDir /r "\$INSTDIR"
+            DeleteRegKey HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VijanLauncher"
+          SectionEnd
+          EOF
+          makensis installer.nsi
+
+      - name: Create Release and Upload Files
+        run: |
+          gh release view v1.0.0 -R ${{ github.repository }} >/dev/null 2>&1 || gh release create v1.0.0 -R ${{ github.repository }} --title "Vijan Launcher v1.0.0" --notes "Official Windows 64-bit Setup Installer and Portable release of Vijan Launcher."
+          gh release upload v1.0.0 -R ${{ github.repository }} VijanLauncher-Windows-Setup.exe VijanLauncher-Windows-Portable.zip --clobber
